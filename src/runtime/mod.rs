@@ -16,6 +16,7 @@ use crate::error::{oci_error, OciSpecError, Result};
 
 mod capability;
 mod features;
+mod freebsd;
 mod hooks;
 mod linux;
 mod miscellaneous;
@@ -31,6 +32,7 @@ mod zos;
 // re-export for ease of use
 pub use capability::*;
 pub use features::*;
+pub use freebsd::*;
 pub use hooks::*;
 pub use linux::*;
 pub use miscellaneous::*;
@@ -156,6 +158,10 @@ pub struct Spec {
     /// z/OS is platform-specific configuration for z/OS based containers.
     zos: Option<ZOS>,
 
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// FreeBSD-specific configuration for FreeBSD based containers.
+    freebsd: Option<FreeBSD>,
+
     #[deprecated(
         since = "0.10.0",
         note = "uid_mappings on the top-level Spec struct has never existed in the OCI runtime spec. Use Linux::uid_mappings or Mount::uid_mappings instead."
@@ -206,6 +212,7 @@ impl Default for Spec {
             windows: None,
             vm: None,
             zos: None,
+            freebsd: None,
             uid_mappings: None,
             gid_mappings: None,
         }
