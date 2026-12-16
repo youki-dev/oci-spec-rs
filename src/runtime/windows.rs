@@ -1,11 +1,21 @@
 use crate::error::OciSpecError;
 use derive_builder::Builder;
-use getset::{Getters, Setters};
+use getset::{CopyGetters, Getters, Setters};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 #[derive(
-    Builder, Clone, Debug, Default, Deserialize, Eq, Getters, Setters, PartialEq, Serialize,
+    Builder,
+    Clone,
+    Debug,
+    Default,
+    Deserialize,
+    Eq,
+    CopyGetters,
+    Getters,
+    Setters,
+    PartialEq,
+    Serialize,
 )]
 #[serde(rename_all = "camelCase")]
 #[builder(
@@ -29,7 +39,7 @@ pub struct Windows {
     devices: Option<Vec<WindowsDevice>>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[getset(get_copy = "pub", set = "pub")]
+    #[getset(set = "pub")]
     /// Resources contains information for handling resource constraints for
     /// the container.
     resources: Option<WindowsResources>,
@@ -65,6 +75,13 @@ pub struct Windows {
     network: Option<WindowsNetwork>,
 }
 
+impl Windows {
+    /// Returns a clone of the Windows resource configuration.
+    pub fn resources(&self) -> Option<WindowsResources> {
+        self.resources.clone()
+    }
+}
+
 #[derive(
     Builder, Clone, Debug, Default, Deserialize, Eq, Getters, Setters, PartialEq, Serialize,
 )]
@@ -95,7 +112,7 @@ pub struct WindowsDevice {
     setter(into, strip_option),
     build_fn(error = "OciSpecError")
 )]
-#[getset(get_copy = "pub", set = "pub")]
+#[getset(get = "pub", set = "pub")]
 /// Available windows resources.
 pub struct WindowsResources {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -112,7 +129,17 @@ pub struct WindowsResources {
 }
 
 #[derive(
-    Builder, Clone, Copy, Debug, Default, Deserialize, Eq, Getters, Setters, PartialEq, Serialize,
+    Builder,
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    Deserialize,
+    Eq,
+    CopyGetters,
+    Setters,
+    PartialEq,
+    Serialize,
 )]
 #[builder(
     default,
@@ -137,7 +164,7 @@ pub struct WindowsMemoryResources {
     setter(into, strip_option),
     build_fn(error = "OciSpecError")
 )]
-#[getset(get_copy = "pub", set = "pub")]
+#[getset(get = "pub", set = "pub")]
 /// WindowsCPUResources contains CPU resource management settings.
 pub struct WindowsCPUResources {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -159,7 +186,17 @@ pub struct WindowsCPUResources {
 }
 
 #[derive(
-    Builder, Clone, Copy, Debug, Default, Deserialize, Eq, Getters, Setters, PartialEq, Serialize,
+    Builder,
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    Deserialize,
+    Eq,
+    CopyGetters,
+    Setters,
+    PartialEq,
+    Serialize,
 )]
 #[builder(
     default,
@@ -171,19 +208,19 @@ pub struct WindowsCPUResources {
 /// Similar to _GROUP_AFFINITY struct defined in
 /// <https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/miniport/ns-miniport-_group_affinity>
 pub struct WindowsCPUGroupAffinity {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     /// CPU mask relative to this CPU group.
-    mask: Option<u64>,
+    /// Defaults to zero when omitted.
+    mask: u64,
 
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     /// Processor group the mask refers to,
     /// as returned by GetLogicalProcessorInformationEx.
-    group: Option<u32>,
+    /// Defaults to zero when omitted.
+    group: u32,
 }
 
-#[derive(
-    Builder, Clone, Copy, Debug, Default, Deserialize, Eq, Getters, Setters, PartialEq, Serialize,
-)]
+#[derive(Builder, Clone, Copy, Debug, Default, Deserialize, Eq, Setters, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 #[builder(
     default,
