@@ -169,7 +169,7 @@ pub struct WindowsCPUResources {
 )]
 #[getset(get_copy = "pub", set = "pub")]
 /// Similar to _GROUP_AFFINITY struct defined in
-/// https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/miniport/ns-miniport-_group_affinity
+/// <https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/miniport/ns-miniport-_group_affinity>
 pub struct WindowsCPUGroupAffinity {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     /// CPU mask relative to this CPU group.
