@@ -1,21 +1,11 @@
 use crate::error::OciSpecError;
 use derive_builder::Builder;
-use getset::{CopyGetters, Getters, Setters};
+use getset::{Getters, Setters};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 #[derive(
-    Builder,
-    Clone,
-    Debug,
-    Default,
-    Deserialize,
-    Eq,
-    CopyGetters,
-    Getters,
-    Setters,
-    PartialEq,
-    Serialize,
+    Builder, Clone, Debug, Default, Deserialize, Eq, Getters, Setters, PartialEq, Serialize,
 )]
 #[serde(rename_all = "camelCase")]
 #[builder(
@@ -97,7 +87,7 @@ pub struct WindowsDevice {
 }
 
 #[derive(
-    Builder, Clone, Copy, Debug, Default, Deserialize, Eq, Getters, Setters, PartialEq, Serialize,
+    Builder, Clone, Debug, Default, Deserialize, Eq, Getters, Setters, PartialEq, Serialize,
 )]
 #[builder(
     default,
@@ -139,7 +129,7 @@ pub struct WindowsMemoryResources {
 }
 
 #[derive(
-    Builder, Clone, Copy, Debug, Default, Deserialize, Eq, Getters, Setters, PartialEq, Serialize,
+    Builder, Clone, Debug, Default, Deserialize, Eq, Getters, Setters, PartialEq, Serialize,
 )]
 #[builder(
     default,
@@ -162,6 +152,33 @@ pub struct WindowsCPUResources {
     /// Specifies the portion of processor cycles that this container can
     /// use as a percentage times 100.
     maximum: Option<u16>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Set of CPUs to affinitize for this container.
+    affinity: Option<Vec<WindowsCPUGroupAffinity>>,
+}
+
+#[derive(
+    Builder, Clone, Copy, Debug, Default, Deserialize, Eq, Getters, Setters, PartialEq, Serialize,
+)]
+#[builder(
+    default,
+    pattern = "owned",
+    setter(into, strip_option),
+    build_fn(error = "OciSpecError")
+)]
+#[getset(get_copy = "pub", set = "pub")]
+/// Similar to _GROUP_AFFINITY struct defined in
+/// https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/miniport/ns-miniport-_group_affinity
+pub struct WindowsCPUGroupAffinity {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// CPU mask relative to this CPU group.
+    mask: Option<u64>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Processor group the mask refers to,
+    /// as returned by GetLogicalProcessorInformationEx.
+    group: Option<u32>,
 }
 
 #[derive(
