@@ -4,8 +4,10 @@ use crate::{
 };
 use derive_builder::Builder;
 use getset::{CopyGetters, Getters, MutGetters, Setters};
+use regex::Regex;
 use serde::{de, Deserialize, Deserializer, Serialize};
 use std::path::PathBuf;
+use std::sync::OnceLock;
 use strum_macros::{Display as StrumDisplay, EnumString};
 
 #[derive(
@@ -607,17 +609,20 @@ where
     Ok(value)
 }
 
+fn exec_cpu_affinity_regex() -> &'static Regex {
+    static EXEC_CPU_AFFINITY_REGEX: OnceLock<Regex> = OnceLock::new();
+    EXEC_CPU_AFFINITY_REGEX.get_or_init(|| {
+        Regex::new(r"^([0-9]+(-[0-9]+)?)(,[0-9]+(-[0-9]+)?)*$")
+            .expect("Failed to create regex for execCPUAffinity")
+    })
+}
+
 /// Validates a comma separated list of CPUs and CPU ranges, such as `0-3,7`, as used by
 /// `execCPUAffinity` in the [runtime-spec].
 ///
 /// [runtime-spec]: https://github.com/opencontainers/runtime-spec/blob/v1.3.0/config.md#linux-process
 fn validate_cpu_affinity(s: &str) -> Result<(), String> {
-    let is_number = |n: &str| !n.is_empty() && n.bytes().all(|c| c.is_ascii_digit());
-    let valid = s.split(',').all(|item| match item.split_once('-') {
-        Some((first, last)) => is_number(first) && is_number(last),
-        None => is_number(item),
-    });
-    if !valid {
+    if !exec_cpu_affinity_regex().is_match(s) {
         return Err(format!("Invalid execCPUAffinity format: {s}"));
     }
 
