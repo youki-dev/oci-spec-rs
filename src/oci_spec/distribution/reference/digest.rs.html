@@ -1,0 +1,53 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Source of the Rust file `src/distribution/reference/digest.rs`."><title>digest.rs - source</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../../../static.files/rustdoc-203241e4.css"><meta name="rustdoc-vars" data-root-path="../../../../" data-static-root-path="../../../../static.files/" data-current-crate="oci_spec" data-themes="" data-resource-suffix="" data-rustdoc-version="1.100.1 (20ddd0171 2026-11-25)" data-channel="1.100.1" data-search-js="search-b167f383.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-170eb4bf.js" ><script src="../../../../static.files/storage-41dd4d93.js"></script><script defer src="../../../../static.files/src-script-813739b1.js"></script><script defer src="../../../../src-files.js"></script><script defer src="../../../../static.files/main-1814ead3.js"></script><noscript><link rel="stylesheet" href="../../../../static.files/noscript-9f56287d.css"></noscript><link rel="alternate icon" type="image/png" href="../../../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../../../static.files/favicon-044be391.svg"></head><body class="rustdoc src"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><nav class="sidebar"><div class="src-sidebar-title"><h2>Files</h2></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><h1><div class="sub-heading">oci_spec/distribution/reference/</div>digest.rs</h1><rustdoc-toolbar></rustdoc-toolbar></div><div class="example-wrap digits-2"><pre class="rust"><code><a href=#1 id=1 data-nosnippet>1</a><span class="comment">// Copyright 2019, 2020 OCI Contributors
+<a href=#2 id=2 data-nosnippet>2</a>// Copyright 2017 Docker, Inc.
+<a href=#3 id=3 data-nosnippet>3</a>// SPDX-License-Identifier: Apache-2.0
+<a href=#4 id=4 data-nosnippet>4</a>
+<a href=#5 id=5 data-nosnippet>5</a></span><span class="doccomment">//! Digest validation from go-digest v1.0.0: [`digest.go`] and [`algorithm.go`].
+<a href=#6 id=6 data-nosnippet>6</a>//! The tests in `digest/tests.rs` port [`TestParseDigest`] from `digest_test.go`.
+<a href=#7 id=7 data-nosnippet>7</a>//!
+<a href=#8 id=8 data-nosnippet>8</a>//! [`digest.go`]: https://github.com/opencontainers/go-digest/blob/v1.0.0/digest.go
+<a href=#9 id=9 data-nosnippet>9</a>//! [`algorithm.go`]: https://github.com/opencontainers/go-digest/blob/v1.0.0/algorithm.go
+<a href=#10 id=10 data-nosnippet>10</a>//! [`TestParseDigest`]: https://github.com/opencontainers/go-digest/blob/v1.0.0/digest_test.go#L22
+<a href=#11 id=11 data-nosnippet>11</a>
+<a href=#12 id=12 data-nosnippet>12</a></span><span class="kw">use </span><span class="kw">super</span>::ParseError;
+<a href=#13 id=13 data-nosnippet>13</a><span class="kw">use </span>regex::Regex;
+<a href=#14 id=14 data-nosnippet>14</a><span class="kw">use </span>std::sync::OnceLock;
+<a href=#15 id=15 data-nosnippet>15</a>
+<a href=#16 id=16 data-nosnippet>16</a><span class="kw">const </span>DIGEST_REGEXP_ANCHORED: <span class="kw-2">&amp;</span>str = <span class="string">r"^[a-z0-9]+(?:[.+_-][a-z0-9]+)*:[a-zA-Z0-9=_-]+$"</span>;
+<a href=#17 id=17 data-nosnippet>17</a>
+<a href=#18 id=18 data-nosnippet>18</a><span class="kw">pub</span>(<span class="kw">super</span>) <span class="kw">fn </span>validate(digest: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;(), ParseError&gt; {
+<a href=#19 id=19 data-nosnippet>19</a>    <span class="kw">let </span>(algorithm, encoded) = digest
+<a href=#20 id=20 data-nosnippet>20</a>        .split_once(<span class="string">':'</span>)
+<a href=#21 id=21 data-nosnippet>21</a>        .filter(|(algorithm, encoded)| !algorithm.is_empty() &amp;&amp; !encoded.is_empty())
+<a href=#22 id=22 data-nosnippet>22</a>        .ok_or(ParseError::DigestInvalidFormat)<span class="question-mark">?</span>;
+<a href=#23 id=23 data-nosnippet>23</a>
+<a href=#24 id=24 data-nosnippet>24</a>    <span class="kw">static </span>GENERIC: OnceLock&lt;Regex&gt; = OnceLock::new();
+<a href=#25 id=25 data-nosnippet>25</a>    <span class="kw">static </span>SHA256: OnceLock&lt;Regex&gt; = OnceLock::new();
+<a href=#26 id=26 data-nosnippet>26</a>    <span class="kw">static </span>SHA384: OnceLock&lt;Regex&gt; = OnceLock::new();
+<a href=#27 id=27 data-nosnippet>27</a>    <span class="kw">static </span>SHA512: OnceLock&lt;Regex&gt; = OnceLock::new();
+<a href=#28 id=28 data-nosnippet>28</a>    <span class="kw">let </span>(len, encoding) = <span class="kw">match </span>algorithm {
+<a href=#29 id=29 data-nosnippet>29</a>        <span class="string">"sha256" </span>=&gt; (<span class="number">64</span>, <span class="kw-2">&amp;</span>SHA256),
+<a href=#30 id=30 data-nosnippet>30</a>        <span class="string">"sha384" </span>=&gt; (<span class="number">96</span>, <span class="kw-2">&amp;</span>SHA384),
+<a href=#31 id=31 data-nosnippet>31</a>        <span class="string">"sha512" </span>=&gt; (<span class="number">128</span>, <span class="kw-2">&amp;</span>SHA512),
+<a href=#32 id=32 data-nosnippet>32</a>        <span class="kw">_ </span>=&gt; {
+<a href=#33 id=33 data-nosnippet>33</a>            <span class="kw">let </span>generic = GENERIC.get_or_init(|| Regex::new(DIGEST_REGEXP_ANCHORED).unwrap());
+<a href=#34 id=34 data-nosnippet>34</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(<span class="kw">if </span>generic.is_match(digest) {
+<a href=#35 id=35 data-nosnippet>35</a>                ParseError::DigestUnsupported
+<a href=#36 id=36 data-nosnippet>36</a>            } <span class="kw">else </span>{
+<a href=#37 id=37 data-nosnippet>37</a>                ParseError::DigestInvalidFormat
+<a href=#38 id=38 data-nosnippet>38</a>            });
+<a href=#39 id=39 data-nosnippet>39</a>        }
+<a href=#40 id=40 data-nosnippet>40</a>    };
+<a href=#41 id=41 data-nosnippet>41</a>    <span class="kw">if </span>encoded.len() != len {
+<a href=#42 id=42 data-nosnippet>42</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(ParseError::DigestInvalidLength);
+<a href=#43 id=43 data-nosnippet>43</a>    }
+<a href=#44 id=44 data-nosnippet>44</a>    <span class="kw">let </span>encoding = encoding.get_or_init(|| Regex::new(<span class="kw-2">&amp;</span><span class="macro">format!</span>(<span class="string">r"^[a-f0-9]{{{len}}}$"</span>)).unwrap());
+<a href=#45 id=45 data-nosnippet>45</a>    <span class="kw">if </span>!encoding.is_match(encoded) {
+<a href=#46 id=46 data-nosnippet>46</a>        <span class="kw">return </span><span class="prelude-val">Err</span>(ParseError::DigestInvalidFormat);
+<a href=#47 id=47 data-nosnippet>47</a>    }
+<a href=#48 id=48 data-nosnippet>48</a>    <span class="prelude-val">Ok</span>(())
+<a href=#49 id=49 data-nosnippet>49</a>}
+<a href=#50 id=50 data-nosnippet>50</a>
+<a href=#51 id=51 data-nosnippet>51</a><span class="attr">#[cfg(test)]
+<a href=#52 id=52 data-nosnippet>52</a></span><span class="kw">mod </span>tests;
+</code></pre></div></section></main></body></html>
