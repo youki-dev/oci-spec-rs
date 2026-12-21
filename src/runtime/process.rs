@@ -612,11 +612,15 @@ where
 fn exec_cpu_affinity_regex() -> &'static Regex {
     static EXEC_CPU_AFFINITY_REGEX: OnceLock<Regex> = OnceLock::new();
     EXEC_CPU_AFFINITY_REGEX.get_or_init(|| {
-        Regex::new(r"^(\d+(-\d+)?)(,\d+(-\d+)?)*$")
+        Regex::new(r"^([0-9]+(-[0-9]+)?)(,[0-9]+(-[0-9]+)?)*$")
             .expect("Failed to create regex for execCPUAffinity")
     })
 }
 
+/// Validates a comma separated list of CPUs and CPU ranges, such as `0-3,7`, as used by
+/// `execCPUAffinity` in the [runtime-spec].
+///
+/// [runtime-spec]: https://github.com/opencontainers/runtime-spec/blob/v1.3.0/config.md#linux-process
 fn validate_cpu_affinity(s: &str) -> Result<(), String> {
     if !exec_cpu_affinity_regex().is_match(s) {
         return Err(format!("Invalid execCPUAffinity format: {s}"));
@@ -761,6 +765,24 @@ mod tests {
             .build();
         let err = affinity.unwrap_err();
         assert_eq!(err.to_string(), "Invalid execCPUAffinity format: ,1,2");
+    }
+
+    #[test]
+    fn validate_cpu_affinity_format() {
+        for valid in ["0", "0-3", "0-3,7", "10,11-12"] {
+            assert!(
+                validate_cpu_affinity(valid).is_ok(),
+                "{valid:?} should be valid"
+            );
+        }
+        // Only ASCII digits are allowed, not other Unicode digits such as the
+        // Arabic-Indic "٣" (3).
+        for invalid in ["", ",", "0,", "0-", "-3", "0-3-5", " 1", "٣", "0-٣"] {
+            assert!(
+                validate_cpu_affinity(invalid).is_err(),
+                "{invalid:?} should be invalid"
+            );
+        }
     }
 
     #[test]

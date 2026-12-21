@@ -1,6 +1,8 @@
 //! Error types of the crate.
 
-use std::{borrow::Cow, io};
+#[cfg(feature = "runtime")]
+use std::borrow::Cow;
+use std::io;
 use thiserror::Error;
 
 /// Spezialized result type for oci spec operations. It is
@@ -33,6 +35,7 @@ pub enum OciSpecError {
     Builder(#[from] derive_builder::UninitializedFieldError),
 }
 
+#[cfg(feature = "runtime")]
 pub(crate) fn oci_error<'a, M>(message: M) -> OciSpecError
 where
     M: Into<Cow<'a, str>>,

@@ -1,32 +1,37 @@
+//! Parsing of image references such as `registry.example:5000/org/app:v1@sha256:…`.
+//!
+//! The specs only define parts of a reference: the repository name and tag in the
+//! [distribution-spec] and the digest in the [image-spec]. The full format, the registry
+//! host and the Docker Hub defaults follow the Go implementation used by Docker and
+//! containerd. Parsing matches these versions:
+//!
+//! - [distribution/reference] `v0.6.0`,
+//! - [go-digest] `v1.0.0`, which distribution/reference uses,
+//! - distribution-spec and image-spec `v1.1.1`.
+//!
+//! [distribution-spec]: https://github.com/opencontainers/distribution-spec/blob/v1.1.1/spec.md#pulling-manifests
+//! [image-spec]: https://github.com/opencontainers/image-spec/blob/v1.1.1/descriptor.md#digests
+//! [distribution/reference]: https://github.com/distribution/reference/tree/v0.6.0
+//! [go-digest]: https://github.com/opencontainers/go-digest/tree/v1.0.0
+
+use std::convert::TryFrom;
 use std::fmt;
 use std::str::FromStr;
-use std::{convert::TryFrom, sync::OnceLock};
 
-use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+mod digest;
+mod normalize;
+mod regexp;
+
+#[cfg(test)]
+mod tests;
 
 /// NAME_TOTAL_LENGTH_MAX is the maximum total number of characters in a repository name.
 const NAME_TOTAL_LENGTH_MAX: usize = 255;
 
-const DOCKER_HUB_DOMAIN_LEGACY: &str = "index.docker.io";
-const DOCKER_HUB_DOMAIN: &str = "docker.io";
-const DOCKER_HUB_OFFICIAL_REPO_NAME: &str = "library";
 const DEFAULT_TAG: &str = "latest";
-/// REFERENCE_REGEXP is the full supported format of a reference. The regexp
-/// is anchored and has capturing groups for name, tag, and digest components.
-/// An IPv6 registry host is written in square brackets and must contain at least one colon.
-const REFERENCE_REGEXP: &str = r"^((?:(?:(?:[a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9-]*[a-zA-Z0-9])(?:(?:\.(?:[a-zA-Z0-9]|[a-zA-Z0-9][a-zA-Z0-9-]*[a-zA-Z0-9]))+)?|\[(?:[a-fA-F0-9:]*:[a-fA-F0-9:]*)\])(?::[0-9]+)?/)?[a-z0-9]+(?:(?:(?:[._]|__|[-]*)[a-z0-9]+)+)?(?:(?:/[a-z0-9]+(?:(?:(?:[._]|__|[-]*)[a-z0-9]+)+)?)+)?)(?::([\w][\w.-]{0,127}))?(?:@([A-Za-z][A-Za-z0-9]*(?:[-_+.][A-Za-z][A-Za-z0-9]*)*[:][[:xdigit:]]{32,}))?$";
-
-fn reference_regexp() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        RegexBuilder::new(REFERENCE_REGEXP)
-            .size_limit(10 * (1 << 21))
-            .build()
-            .unwrap()
-    })
-}
 
 /// Reasons that parsing a string as a Reference can fail.
 #[derive(Debug, Error, PartialEq, Eq)]
@@ -175,6 +180,9 @@ impl Reference {
     /// registry. This function implements such redirection.
     ///
     /// If a mirror registry is set, it will be used instead of the original registry.
+    ///
+    /// Like [`Reference::registry`], this returns an empty string if the reference has
+    /// no registry.
     pub fn resolve_registry(&self) -> &str {
         match (self.registry(), self.mirror_registry.as_deref()) {
             (_, Some(mirror_registry)) => mirror_registry,
@@ -184,6 +192,10 @@ impl Reference {
     }
 
     /// Returns the name of the registry.
+    ///
+    /// This is empty if the first component of the name looks like a host (it contains
+    /// a `.`) but is not a valid one, for example in `my_registry.local/app`.
+    /// As in distribution/reference (Go), the whole name is then the repository.
     pub fn registry(&self) -> &str {
         &self.registry
     }
@@ -264,55 +276,38 @@ impl FromStr for Reference {
 impl TryFrom<&str> for Reference {
     type Error = ParseError;
 
+    /// Parses a reference like [`ParseNormalizedNamed`] from distribution/reference (Go):
+    /// Docker Hub names get the `docker.io` domain and, for single-component names, the
+    /// `library/` prefix. Unlike Go, the tag is also set to `latest` when there is no
+    /// tag and no digest.
+    ///
+    /// Earlier versions resolved `Foo/bar` to Docker Hub. It now resolves to `Foo`.
+    /// A host-like prefix that is valid only as a path, such as `my_registry.local`,
+    /// now stays in the repository instead of being returned as the registry.
+    /// In that case, [`Reference::registry`] and [`Reference::resolve_registry`]
+    /// return an empty string. A mirror, if set, still overrides resolution.
+    ///
+    /// Tags must use ASCII characters. A bare 64-character lowercase hex name
+    /// is an image identifier, not a repository name. Encoded values for the
+    /// supported digest algorithms must use lowercase hex. Uppercase repository
+    /// names can now return [`ParseError::NameContainsUppercase`] instead of
+    /// [`ParseError::ReferenceInvalidFormat`].
+    ///
+    /// [`ParseNormalizedNamed`]: https://github.com/distribution/reference/blob/v0.6.0/normalize.go#L56
     fn try_from(s: &str) -> Result<Self, Self::Error> {
         if s.is_empty() {
             return Err(ParseError::NameEmpty);
         }
-        let captures = match reference_regexp().captures(s) {
-            Some(caps) => caps,
-            None => {
-                return Err(ParseError::ReferenceInvalidFormat);
-            }
-        };
-        let name = &captures[1];
-        let mut tag = captures.get(2).map(|m| m.as_str().to_owned());
-        let digest = captures.get(3).map(|m| m.as_str().to_owned());
-        if tag.is_none() && digest.is_none() {
-            tag = Some(DEFAULT_TAG.into());
+        // The identifier pattern matches exactly 64 lowercase hex characters.
+        // Check the original input so that a bare image ID is rejected, but the
+        // same string with a tag or registry can still be a repository name.
+        // https://github.com/distribution/reference/blob/v0.6.0/normalize.go#L57
+        if regexp::anchored_identifier_regexp().is_match(s) {
+            return Err(ParseError::ReferenceInvalidFormat);
         }
-        let (registry, repository) = split_domain(name);
-        let reference = Reference {
-            registry,
-            mirror_registry: None,
-            repository,
-            tag,
-            digest,
-        };
-        if reference.repository().len() > NAME_TOTAL_LENGTH_MAX {
-            return Err(ParseError::NameTooLong);
-        }
-        // Digests much always be hex-encoded, ensuring that their hex portion will always be
-        // size*2
-        if let Some(digest) = reference.digest() {
-            match digest.split_once(':') {
-                None => return Err(ParseError::DigestInvalidFormat),
-                Some(("sha256", digest)) => {
-                    if digest.len() != 64 {
-                        return Err(ParseError::DigestInvalidLength);
-                    }
-                }
-                Some(("sha384", digest)) => {
-                    if digest.len() != 96 {
-                        return Err(ParseError::DigestInvalidLength);
-                    }
-                }
-                Some(("sha512", digest)) => {
-                    if digest.len() != 128 {
-                        return Err(ParseError::DigestInvalidLength);
-                    }
-                }
-                Some((_, _)) => return Err(ParseError::DigestUnsupported),
-            }
+        let mut reference = parse_strict(&normalize::normalize(s)?)?;
+        if reference.tag.is_none() && reference.digest.is_none() {
+            reference.tag = Some(DEFAULT_TAG.to_owned());
         }
         Ok(reference)
     }
@@ -331,191 +326,41 @@ impl From<Reference> for String {
     }
 }
 
-/// Splits a repository name to domain and remotename string.
-/// If no valid domain is found, the default domain is used. Repository name
-/// needs to be already validated before.
+/// Parses a reference like [`Parse`] in distribution/reference, without normalization.
 ///
-/// This function is a Rust rewrite of the official Go code used by Docker:
-/// https://github.com/distribution/distribution/blob/41a0452eea12416aaf01bceb02a924871e964c67/reference/normalize.go#L87-L104
-fn split_domain(name: &str) -> (String, String) {
-    let mut domain: String;
-    let mut remainder: String;
+/// [`Parse`]: https://github.com/distribution/reference/blob/v0.6.0/reference.go#L186
+fn parse_strict(s: &str) -> Result<Reference, ParseError> {
+    let pattern = regexp::reference_regexp();
+    let Some(captures) = pattern.captures(s) else {
+        return Err(if s.is_empty() {
+            ParseError::NameEmpty
+        } else if normalize::has_uppercase(s) && pattern.is_match(&s.to_ascii_lowercase()) {
+            ParseError::NameContainsUppercase
+        } else {
+            ParseError::ReferenceInvalidFormat
+        });
+    };
+    let name = captures.get(1).unwrap().as_str();
+    let tag = captures.get(2).map(|m| m.as_str());
+    let digest = captures.get(3).map(|m| m.as_str());
 
-    match name.split_once('/') {
-        None => {
-            domain = DOCKER_HUB_DOMAIN.into();
-            remainder = name.into();
-        }
-        Some((left, right)) => {
-            if !(left.contains('.') || left.contains(':')) && left != "localhost" {
-                domain = DOCKER_HUB_DOMAIN.into();
-                remainder = name.into();
-            } else {
-                domain = left.into();
-                remainder = right.into();
-            }
-        }
+    let parts = regexp::anchored_name_regexp()
+        .captures(name)
+        .expect("a name captured by the reference pattern must match the name pattern");
+    let registry = parts.get(1).map_or("", |m| m.as_str());
+    let repository = parts.get(2).unwrap().as_str();
+    if repository.len() > NAME_TOTAL_LENGTH_MAX {
+        return Err(ParseError::NameTooLong);
     }
-    if domain == DOCKER_HUB_DOMAIN_LEGACY {
-        domain = DOCKER_HUB_DOMAIN.into();
-    }
-    if domain == DOCKER_HUB_DOMAIN && !remainder.contains('/') {
-        remainder = format!("{DOCKER_HUB_OFFICIAL_REPO_NAME}/{remainder}");
+    if let Some(digest) = digest {
+        digest::validate(digest)?;
     }
 
-    (domain, remainder)
-}
-
-#[cfg(test)]
-mod test {
-    use super::*;
-
-    mod parse {
-        use super::*;
-        use rstest::rstest;
-
-        #[rstest(input, registry, repository, tag, digest, whole,
-            case("busybox", "docker.io", "library/busybox", Some("latest"), None, "docker.io/library/busybox:latest"),
-            case("test.com:tag", "docker.io", "library/test.com", Some("tag"), None, "docker.io/library/test.com:tag"),
-            case("test.com:5000", "docker.io", "library/test.com", Some("5000"), None, "docker.io/library/test.com:5000"),
-            case("test.com/repo:tag", "test.com", "repo", Some("tag"), None, "test.com/repo:tag"),
-            case("test:5000/repo", "test:5000", "repo", Some("latest"), None, "test:5000/repo:latest"),
-            case("test:5000/repo:tag", "test:5000", "repo", Some("tag"), None, "test:5000/repo:tag"),
-            case("test:5000/repo@sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", "test:5000", "repo", None, Some("sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"), "test:5000/repo@sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"),
-            case("test:5000/repo:tag@sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", "test:5000", "repo", Some("tag"), Some("sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"), "test:5000/repo:tag@sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"),
-            case("lowercase:Uppercase", "docker.io", "library/lowercase", Some("Uppercase"), None, "docker.io/library/lowercase:Uppercase"),
-            case("sub-dom1.foo.com/bar/baz/quux", "sub-dom1.foo.com", "bar/baz/quux", Some("latest"), None, "sub-dom1.foo.com/bar/baz/quux:latest"),
-            case("sub-dom1.foo.com/bar/baz/quux:some-long-tag", "sub-dom1.foo.com", "bar/baz/quux", Some("some-long-tag"), None, "sub-dom1.foo.com/bar/baz/quux:some-long-tag"),
-            case("b.gcr.io/test.example.com/my-app:test.example.com", "b.gcr.io", "test.example.com/my-app", Some("test.example.com"), None, "b.gcr.io/test.example.com/my-app:test.example.com"),
-            // ☃.com in punycode
-            case("xn--n3h.com/myimage:xn--n3h.com", "xn--n3h.com", "myimage", Some("xn--n3h.com"), None, "xn--n3h.com/myimage:xn--n3h.com"),
-            // 🐳.com in punycode
-            case("xn--7o8h.com/myimage:xn--7o8h.com@sha512:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", "xn--7o8h.com", "myimage", Some("xn--7o8h.com"), Some("sha512:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"), "xn--7o8h.com/myimage:xn--7o8h.com@sha512:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"),
-            case("foo_bar.com:8080", "docker.io", "library/foo_bar.com", Some("8080"), None, "docker.io/library/foo_bar.com:8080" ),
-            case("foo/foo_bar.com:8080", "docker.io", "foo/foo_bar.com", Some("8080"), None, "docker.io/foo/foo_bar.com:8080"),
-            case("opensuse/leap:15.3", "docker.io", "opensuse/leap", Some("15.3"), None, "docker.io/opensuse/leap:15.3"),
-            // IPv6 registry hosts, aligned with distribution/reference.
-            case("[::1]/repo", "[::1]", "repo", Some("latest"), None, "[::1]/repo:latest"),
-            case("[::1]:5000/repo", "[::1]:5000", "repo", Some("latest"), None, "[::1]:5000/repo:latest"),
-            case("[2001:db8::1]/repo", "[2001:db8::1]", "repo", Some("latest"), None, "[2001:db8::1]/repo:latest"),
-            case("[2001:db8:1:2:3:4:5:6]/repo:tag", "[2001:db8:1:2:3:4:5:6]", "repo", Some("tag"), None, "[2001:db8:1:2:3:4:5:6]/repo:tag"),
-            case("[2001:db8::1]:5000/repo", "[2001:db8::1]:5000", "repo", Some("latest"), None, "[2001:db8::1]:5000/repo:latest"),
-            case("[2001:db8::1]:5000/repo:tag", "[2001:db8::1]:5000", "repo", Some("tag"), None, "[2001:db8::1]:5000/repo:tag"),
-            case("[2001:db8::]:5000/repo", "[2001:db8::]:5000", "repo", Some("latest"), None, "[2001:db8::]:5000/repo:latest"),
-            case("[2001:DB8::1]:443/org/app:1.0", "[2001:DB8::1]:443", "org/app", Some("1.0"), None, "[2001:DB8::1]:443/org/app:1.0"),
-            case("[2001:db8::1]:5000/repo@sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", "[2001:db8::1]:5000", "repo", None, Some("sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"), "[2001:db8::1]:5000/repo@sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"),
-            case("[2001:db8::1]:5000/repo:tag@sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", "[2001:db8::1]:5000", "repo", Some("tag"), Some("sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"), "[2001:db8::1]:5000/repo:tag@sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"),
-        )]
-        fn parse_good_reference(
-            input: &str,
-            registry: &str,
-            repository: &str,
-            tag: Option<&str>,
-            digest: Option<&str>,
-            whole: &str,
-        ) {
-            println!("input: {}", input);
-            let reference = Reference::try_from(input).expect("could not parse reference");
-            println!("{} -> {:?}", input, reference);
-            assert_eq!(registry, reference.registry());
-            assert_eq!(repository, reference.repository());
-            assert_eq!(tag, reference.tag());
-            assert_eq!(digest, reference.digest());
-            assert_eq!(whole, reference.whole());
-        }
-
-        #[rstest(input, err,
-            case("", ParseError::NameEmpty),
-            case(":justtag", ParseError::ReferenceInvalidFormat),
-            case("@sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", ParseError::ReferenceInvalidFormat),
-            case("repo@sha256:ffffffffffffffffffffffffffffffffff", ParseError::DigestInvalidLength),
-            case("validname@invaliddigest:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", ParseError::DigestUnsupported),
-            // FIXME: should really pass a ParseError::NameContainsUppercase, but "invalid format" is good enough for now.
-            case("Uppercase:tag", ParseError::ReferenceInvalidFormat),
-            // FIXME: "Uppercase" is incorrectly handled as a domain-name here, and therefore passes.
-            // https://github.com/docker/distribution/blob/master/reference/reference_test.go#L104-L109
-            // case("Uppercase/lowercase:tag", ParseError::NameContainsUppercase),
-            // FIXME: should really pass a ParseError::NameContainsUppercase, but "invalid format" is good enough for now.
-            case("test:5000/Uppercase/lowercase:tag", ParseError::ReferenceInvalidFormat),
-            case("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", ParseError::NameTooLong),
-            case("aa/asdf$$^/aa", ParseError::ReferenceInvalidFormat),
-            // IPv6 hosts require a repository path. Zone identifiers, IPv4-mapped
-            // addresses, and bracketed hex without a colon are not registry hosts.
-            case("[2001:db8::1]", ParseError::ReferenceInvalidFormat),
-            case("[2001:db8::1]:5000", ParseError::ReferenceInvalidFormat),
-            case("[2001:db8::1]:tag", ParseError::ReferenceInvalidFormat),
-            case("[fe80::1%eth0]:5000/repo", ParseError::ReferenceInvalidFormat),
-            case("[::ffff:192.0.2.128]/repo", ParseError::ReferenceInvalidFormat),
-            case("[abcdef]/repo", ParseError::ReferenceInvalidFormat),
-        )]
-        fn parse_bad_reference(input: &str, err: ParseError) {
-            assert_eq!(Reference::try_from(input).unwrap_err(), err)
-        }
-
-        #[rstest(
-            input,
-            registry,
-            resolved_registry,
-            whole,
-            case(
-                "busybox",
-                "docker.io",
-                "index.docker.io",
-                "docker.io/library/busybox:latest"
-            ),
-            case("test.com/repo:tag", "test.com", "test.com", "test.com/repo:tag"),
-            case("test:5000/repo", "test:5000", "test:5000", "test:5000/repo:latest"),
-            case(
-                "sub-dom1.foo.com/bar/baz/quux",
-                "sub-dom1.foo.com",
-                "sub-dom1.foo.com",
-                "sub-dom1.foo.com/bar/baz/quux:latest"
-            ),
-            case(
-                "b.gcr.io/test.example.com/my-app:test.example.com",
-                "b.gcr.io",
-                "b.gcr.io",
-                "b.gcr.io/test.example.com/my-app:test.example.com"
-            )
-        )]
-        fn test_mirror_registry(input: &str, registry: &str, resolved_registry: &str, whole: &str) {
-            let mut reference = Reference::try_from(input).expect("could not parse reference");
-            assert_eq!(resolved_registry, reference.resolve_registry());
-            assert_eq!(registry, reference.registry());
-            assert_eq!(None, reference.namespace());
-            assert_eq!(whole, reference.whole());
-
-            reference.set_mirror_registry("docker.mirror.io".to_owned());
-            assert_eq!("docker.mirror.io", reference.resolve_registry());
-            assert_eq!(registry, reference.registry());
-            assert_eq!(Some(registry), reference.namespace());
-            assert_eq!(whole, reference.whole());
-        }
-
-        #[rstest(
-            expected, registry, repository, tag, digest,
-            case(
-                "docker.io/foo/bar:1.2@sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff", 
-                "docker.io", 
-                "foo/bar", 
-                "1.2", 
-                "sha256:ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
-            )
-        )]
-        fn test_create_reference_from_tag_and_digest(
-            expected: &str,
-            registry: &str,
-            repository: &str,
-            tag: &str,
-            digest: &str,
-        ) {
-            let reference = Reference::with_tag_and_digest(
-                registry.to_string(),
-                repository.to_string(),
-                tag.to_string(),
-                digest.to_string(),
-            );
-            assert_eq!(expected, reference.to_string());
-        }
-    }
+    Ok(Reference {
+        registry: registry.to_owned(),
+        mirror_registry: None,
+        repository: repository.to_owned(),
+        tag: tag.map(str::to_owned),
+        digest: digest.map(str::to_owned),
+    })
 }
