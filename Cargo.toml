@@ -24,6 +24,7 @@ image = []
 runtime = []
 
 [dependencies]
+regex = "1"
 const_format = "0.2"
 serde = { version = "1.0.129", features = ["derive"] }
 thiserror = "2.0.0"
@@ -37,5 +38,4 @@ strum_macros = "0.28.0"
 [dev-dependencies]
 tempfile = "3.23.0"
 rstest = "0.29.1"
-regex = "1"
 serde_json = { version = "1.0.66", features = ["preserve_order"] }
