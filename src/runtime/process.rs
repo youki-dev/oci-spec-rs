@@ -523,10 +523,14 @@ impl Default for LinuxSchedulerPolicy {
 ///  LinuxSchedulerFlag represents the flags used by the Linux Scheduler.
 pub enum LinuxSchedulerFlag {
     /// SchedFlagResetOnFork represents the reset on fork scheduling flag
+    #[serde(rename = "SCHED_FLAG_RESET_ON_FORK")]
+    #[strum(serialize = "SCHED_FLAG_RESET_ON_FORK")]
     SchedResetOnFork,
     /// SchedFlagReclaim represents the reclaim scheduling flag
     SchedFlagReclaim,
     /// SchedFlagDLOverrun represents the deadline overrun scheduling flag
+    #[serde(rename = "SCHED_FLAG_DL_OVERRUN")]
+    #[strum(serialize = "SCHED_FLAG_DL_OVERRUN")]
     SchedFlagDLOverrun,
     /// SchedFlagKeepPolicy represents the keep policy scheduling flag
     SchedFlagKeepPolicy,
@@ -791,5 +795,57 @@ mod tests {
         let affinity = affinity.unwrap();
         assert!(affinity.initial.is_none());
         assert!(affinity.cpu_affinity_final.is_none());
+    }
+
+    #[test]
+    fn linux_scheduler_flag_oci_names() {
+        let cases = [
+            (
+                LinuxSchedulerFlag::SchedResetOnFork,
+                "SCHED_FLAG_RESET_ON_FORK",
+            ),
+            (LinuxSchedulerFlag::SchedFlagReclaim, "SCHED_FLAG_RECLAIM"),
+            (
+                LinuxSchedulerFlag::SchedFlagDLOverrun,
+                "SCHED_FLAG_DL_OVERRUN",
+            ),
+            (
+                LinuxSchedulerFlag::SchedFlagKeepPolicy,
+                "SCHED_FLAG_KEEP_POLICY",
+            ),
+            (
+                LinuxSchedulerFlag::SchedFlagKeepParams,
+                "SCHED_FLAG_KEEP_PARAMS",
+            ),
+            (
+                LinuxSchedulerFlag::SchedFlagUtilClampMin,
+                "SCHED_FLAG_UTIL_CLAMP_MIN",
+            ),
+            (
+                LinuxSchedulerFlag::SchedFlagUtilClampMax,
+                "SCHED_FLAG_UTIL_CLAMP_MAX",
+            ),
+        ];
+
+        for (flag, expected) in cases {
+            assert_eq!(serde_json::to_value(flag).unwrap(), json!(expected));
+            assert_eq!(
+                serde_json::from_value::<LinuxSchedulerFlag>(json!(expected)).unwrap(),
+                flag
+            );
+            assert_eq!(flag.to_string(), expected);
+            assert_eq!(expected.parse::<LinuxSchedulerFlag>().unwrap(), flag);
+        }
+
+        for invalid in ["SCHED_RESET_ON_FORK", "SCHED_FLAG_D_L_OVERRUN"] {
+            assert!(
+                serde_json::from_value::<LinuxSchedulerFlag>(json!(invalid)).is_err(),
+                "{invalid} should be rejected by serde"
+            );
+            assert!(
+                invalid.parse::<LinuxSchedulerFlag>().is_err(),
+                "{invalid} should be rejected by FromStr"
+            );
+        }
     }
 }
